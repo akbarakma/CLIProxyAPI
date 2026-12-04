@@ -8,6 +8,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 from cpa import ACTIVE, CLAUDE, image
@@ -44,7 +45,8 @@ def adopt(record, target):
                 record.get("email", "This account") + " is already " + CLAUDE[other]["label"]
     if (ACTIVE / target).exists():
         record["priority"] = json.loads((ACTIVE / target).read_text()).get("priority", 0)
-    record.update(label=CLAUDE[target]["label"], disabled=False)
+    # Anthropic ends a login about 4 weeks after sign-in, and refreshing does not extend it.
+    record.update(label=CLAUDE[target]["label"], disabled=False, logged_in_at=datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"))
     # Rewrite in place: the proxy reloads on WRITE but misses renames.
     descriptor = os.open(ACTIVE / target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w") as handle:
