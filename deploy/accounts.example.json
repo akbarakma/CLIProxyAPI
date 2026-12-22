@@ -4,6 +4,6 @@
   {"id": "claude-fallback", "provider": "claude", "label": "Claude (Fallback)", "file": "claude-fallback.json", "plan": "max", "keepalive": "hourly", "setup_token": true, "manual": true},
   {"id": "codex-alt", "provider": "codex", "label": "Codex (Alt)", "file": "codex-00000000-alt@example.com-plus.json", "keepalive": "halfhourly"},
   {"id": "codex-main", "provider": "codex", "label": "Codex (Main)", "file": "codex-00000000-main@example.com-plus.json", "keepalive": "halfhourly"},
-  {"id": "antigravity-main", "provider": "antigravity", "label": "Antigravity (Main)", "keepalive": "hourly"},
-  {"id": "antigravity-alt", "provider": "antigravity", "label": "Antigravity (Alt)", "keepalive": "hourly"}
+  {"id": "antigravity-main", "provider": "antigravity", "label": "Antigravity (Main)", "plan": "pro", "profile": "<sha256-of-antigravity>", "keepalive": "hourly"},
+  {"id": "antigravity-alt", "provider": "antigravity", "label": "Antigravity (Alt)", "plan": "pro", "profile": "<sha256-of-antigravity-alt>", "keepalive": "hourly"}
 ]

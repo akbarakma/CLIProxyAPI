@@ -10,7 +10,8 @@ from unittest.mock import patch
 directory = tempfile.TemporaryDirectory(prefix="cliproxyapi-usage-test-")
 root = Path(directory.name)
 (root / "accounts.json").write_text(json.dumps([{"id": "codex-alt", "provider": "codex", "label": "Codex (Alt)", "file": "codex.json"},
-                                                  {"id": "antigravity-main", "provider": "antigravity", "label": "Antigravity (Main)"}]))
+                                                  {"id": "antigravity-main", "provider": "antigravity", "label": "Antigravity (Main)", "plan": "pro", "profile": "prof-1"},
+                                                  {"id": "unsupported-1", "provider": "other", "label": "Other"}]))
 os.environ.update(USAGE_ALLOWED_LOGIN="owner@example.com", USAGE_ACCOUNTS=str(root / "accounts.json"))
 
 import server  # noqa: E402
@@ -18,7 +19,82 @@ import server  # noqa: E402
 
 class AccountTests(unittest.TestCase):
     def test_accounts_without_a_usage_reader_are_left_out(self):
-        self.assertEqual(list(server.BY_ID), ["codex-alt"])
+        self.assertEqual(list(server.BY_ID), ["codex-alt", "antigravity-main"])
+
+
+class AntigravityTests(unittest.TestCase):
+    payload = {
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "description": "Models within this group: Gemini Neon",
+                        "buckets": [
+                            {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 0.625, "reset_time": "2026-12-27T14:46:48Z"},
+                            {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 0.97, "reset_time": "2026-12-22T20:11:43Z"},
+                        ],
+                    },
+                    {
+                        "name": "Claude and GPT models",
+                        "description": "Models within this group: Claude Opus 5.5",
+                        "buckets": [
+                            {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1},
+                            {"id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 1},
+                        ],
+                    },
+                ]
+            },
+        },
+    }
+
+    def test_antigravity_orders_session_before_weekly_and_normalizes_groups(self):
+        reading = server.antigravity_parse(self.payload, {"plan": "pro"})
+        self.assertEqual(reading["plan"], "pro")
+        self.assertEqual([w["id"] for w in reading["windows"]], ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"])
+        self.assertEqual([(w["group"], w["label"], w["durationMs"]) for w in reading["windows"]], [
+            ("Gemini", "Session", 18000000),
+            ("Gemini", "Weekly", 604800000),
+            ("Claude & GPT", "Session", 18000000),
+            ("Claude & GPT", "Weekly", 604800000),
+        ])
+        self.assertAlmostEqual(reading["windows"][0]["usedPercent"], 3.0)
+        self.assertAlmostEqual(reading["windows"][1]["usedPercent"], 37.5)
+        self.assertEqual(reading["windows"][0]["resetAt"], server.ms("2026-12-22T20:11:43Z"))
+        self.assertIsNone(reading["windows"][2]["resetAt"])
+        self.assertEqual([g["name"] for g in reading["groups"]], ["Gemini", "Claude & GPT"])
+
+    def test_antigravity_runs_against_throwaway_token_copy_and_excludes_t3_hub(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            tool_dir = base / "tool"
+            binary = tool_dir / "versions" / "rel1" / "antigravity"
+            binary.parent.mkdir(parents=True)
+            binary.write_text("#!/bin/sh\nexit 0\n")
+            binary.chmod(0o755)
+            (tool_dir / "active.json").write_text(json.dumps({"releaseId": "rel1"}))
+            profiles = base / "profiles"
+            token = profiles / "prof-1" / "antigravity-acp" / "antigravity-oauth-token"
+            token.parent.mkdir(parents=True)
+            token.write_text("original-token")
+            seen = {}
+
+            def fake_run(cmd, cwd, env, stdin, capture_output, text, timeout):
+                copied = Path(env["HOME"]) / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+                seen["home"] = env["HOME"]
+                seen["copied_text"] = copied.read_text()
+                copied.write_text("mutated-by-cli")
+                return server.subprocess.CompletedProcess(cmd, 0, json.dumps(self.payload), "")
+
+            with patch.object(server, "ANTIGRAVITY_TOOL_DIR", str(tool_dir)),                  patch.object(server, "ANTIGRAVITY_PROFILES_DIR", str(profiles)),                  patch.object(server.subprocess, "run", side_effect=fake_run):
+                reading = server.antigravity_usage(server.BY_ID["antigravity-main"])
+            self.assertEqual(seen["copied_text"], "original-token")
+            self.assertEqual(token.read_text(), "original-token")
+            self.assertFalse(Path(seen["home"]).exists())
+            self.assertEqual(len(reading["windows"]), 4)
+        self.assertEqual(server.hub_call({"auth_index": "antigravity-main", "method": "GET", "url": server.CLAUDE_USAGE_URL})["status_code"], 404)
 
 
 class ClaudeTests(unittest.TestCase):

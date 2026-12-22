@@ -14,7 +14,7 @@ services:
     restart: unless-stopped
 
   usage:
-    image: python:3.13-alpine
+    image: python:3.13-slim
     container_name: cliproxyapi-usage
     user: "1000:1000"
     command: ["python", "-u", "/app/server.py"]
@@ -23,6 +23,8 @@ services:
       USAGE_ALLOWED_LOGIN: ${USAGE_ALLOWED_LOGIN:?set USAGE_ALLOWED_LOGIN in .env}
       USAGE_AUTH_DIR: /auths
       USAGE_ACCOUNTS: /config/accounts.json
+      USAGE_ANTIGRAVITY_TOOL_DIR: /antigravity-tool
+      USAGE_ANTIGRAVITY_PROFILES_DIR: /antigravity-profiles
     ports:
       - "127.0.0.1:8318:8318"
     volumes:
@@ -31,6 +33,18 @@ services:
       - type: bind
         source: ./.local/accounts.json
         target: /config/accounts.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${USAGE_ANTIGRAVITY_TOOL_DIR:?set USAGE_ANTIGRAVITY_TOOL_DIR in .env}
+        target: /antigravity-tool
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${USAGE_ANTIGRAVITY_PROFILES_DIR:?set USAGE_ANTIGRAVITY_PROFILES_DIR in .env}
+        target: /antigravity-profiles
         read_only: true
         bind:
           create_host_path: false

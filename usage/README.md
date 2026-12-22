@@ -18,6 +18,12 @@ Haiku responses omit the Fable header, so that reading has Session and Weekly on
 Orebyte uses it because it refreshes on every open; Vault keeps the Fable probe.
 A refresh inside the ten-second floor reuses the cache only when it asks for the same probe.
 
+## Antigravity
+
+Antigravity accounts run T3's installed `antigravity usage --json` binary against a throwaway copy of the profile's `antigravity-oauth-token`, so T3's own login file is never mutated.
+Each window carries its `group` (`Gemini` or `Claude & GPT`), ordered Session (5h) before Weekly, and unused 100% buckets return `resetAt: null`.
+Antigravity accounts are excluded from `/v1/t3`.
+
 ## T3 Code
 
 `/v1/t3` answers as a CLIProxyAPI hub, because T3 Code draws bars only for hub accounts.

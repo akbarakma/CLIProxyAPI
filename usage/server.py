@@ -1,5 +1,8 @@
 import json
 import os
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -10,7 +13,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 AUTH_DIR = os.environ.get("USAGE_AUTH_DIR", "/auths")
+ANTIGRAVITY_TOOL_DIR = os.environ.get("USAGE_ANTIGRAVITY_TOOL_DIR", "/antigravity-tool")
+ANTIGRAVITY_PROFILES_DIR = os.environ.get("USAGE_ANTIGRAVITY_PROFILES_DIR", "/antigravity-profiles")
 ALLOWED_LOGIN = os.environ["USAGE_ALLOWED_LOGIN"]
+T3_PROVIDERS = ("claude", "codex")
 T3_HUB = "/v1/t3/v0/management/"
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
@@ -21,12 +27,15 @@ CODEX_UA = "codex_cli_rs/0.166.0"
 
 with open(os.environ.get("USAGE_ACCOUNTS", "/config/accounts.json")) as accounts_file:
     ACCOUNTS = [{**account, "name": account["label"]} for account in json.load(accounts_file)
-                if account["provider"] in ("claude", "codex")]
+                if account["provider"] in ("claude", "codex", "antigravity")]
 BY_ID = {account["id"]: account for account in ACCOUNTS}
 CLAUDE_WINDOWS = [
     ("five_hour", "Session", 18000000), ("seven_day", "Weekly", 604800000),
     ("seven_day_opus", "Weekly Opus", 604800000), ("seven_day_sonnet", "Weekly Sonnet", 604800000),
 ]
+ANTIGRAVITY_GROUPS = {"Gemini Models": "Gemini", "Claude and GPT models": "Claude & GPT"}
+ANTIGRAVITY_WINDOWS = {"5h": ("Session", 18000000, 0), "weekly": ("Weekly", 604800000, 1)}
+ANTIGRAVITY_AUTH_MARKERS = ("unauthenticated", "unauthorized", "401", "sign in", "not logged in", "login", "token")
 
 
 class UsageError(Exception):
@@ -207,14 +216,100 @@ def codex_usage(account, login):
     return reading
 
 
+def antigravity_binary():
+    try:
+        with open(os.path.join(ANTIGRAVITY_TOOL_DIR, "active.json")) as f:
+            release = json.load(f)["releaseId"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise UsageError("The Antigravity CLI is unavailable on the proxy host.", 300)
+    binary = os.path.join(ANTIGRAVITY_TOOL_DIR, "versions", str(release), "antigravity")
+    if not os.access(binary, os.X_OK):
+        raise UsageError("The Antigravity CLI is unavailable on the proxy host.", 300)
+    return binary
+
+
+def antigravity_parse(raw, account):
+    if not isinstance(raw, dict) or raw.get("status") != "SUCCESS":
+        raise UsageError("Antigravity usage is unavailable. Try again later.")
+    groups = ((raw.get("command") or {}).get("data") or {}).get("groups")
+    if not isinstance(groups, list):
+        raise UsageError("The provider did not report usage windows.")
+    windows, group_meta = [], []
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        group_name = ANTIGRAVITY_GROUPS.get(group.get("name"), group.get("name") or "Other")
+        description = group.get("description")
+        group_meta.append({"name": group_name, **({"description": description} if isinstance(description, str) and description else {})})
+        buckets = [b for b in (group.get("buckets") or []) if isinstance(b, dict)]
+        buckets.sort(key=lambda b: ANTIGRAVITY_WINDOWS.get(b.get("window"), ("", None, 99))[2])
+        for bucket in buckets:
+            remaining = bucket.get("remaining_fraction")
+            if remaining is None:
+                continue
+            label, duration_ms, _ = ANTIGRAVITY_WINDOWS.get(bucket.get("window"), (bucket.get("name") or bucket.get("id") or "Window", None, 99))
+            windows.append({
+                "id": str(bucket["id"]),
+                "label": label,
+                "group": group_name,
+                "usedPercent": clamp((1.0 - float(remaining)) * 100.0),
+                "durationMs": duration_ms,
+                "resetAt": ms(bucket.get("reset_time")),
+            })
+    reading = {"kind": "quota", "plan": account.get("plan"), "windows": windows}
+    if group_meta:
+        reading["groups"] = group_meta
+    return reading
+
+
+def antigravity_usage(account):
+    profile = account.get("profile")
+    token_path = profile and os.path.join(ANTIGRAVITY_PROFILES_DIR, profile, "antigravity-acp", "antigravity-oauth-token")
+    if not token_path or not os.path.isfile(token_path):
+        raise UsageError("The Antigravity login is missing. Sign in again in T3 Code.", 300)
+    binary = antigravity_binary()
+    # The CLI writes refreshed tokens back to its login file, so it only ever gets a throwaway copy.
+    with tempfile.TemporaryDirectory(prefix="agy-usage-") as tmp:
+        os.chmod(tmp, 0o700)
+        cwd = os.path.join(tmp, "cwd")
+        token_dir = os.path.join(tmp, ".gemini", "antigravity-cli")
+        os.makedirs(cwd, mode=0o700)
+        os.makedirs(token_dir, mode=0o700)
+        token_copy = os.path.join(token_dir, "antigravity-oauth-token")
+        shutil.copyfile(token_path, token_copy)
+        os.chmod(token_copy, 0o600)
+        env = {**os.environ, "HOME": tmp, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1", "AGY_CLI_DISABLE_AUTO_UPDATE": "1"}
+        try:
+            proc = subprocess.run([binary, "usage", "--json"], cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+        except subprocess.TimeoutExpired:
+            raise UsageError("The provider took too long. Try again later.")
+        except OSError:
+            raise UsageError("The Antigravity CLI failed to start on the proxy host.", 300)
+    combined = f"{proc.stderr}\n{proc.stdout}".lower()
+    if proc.returncode != 0:
+        if any(marker in combined for marker in ANTIGRAVITY_AUTH_MARKERS):
+            raise UsageError("The Antigravity login expired. Sign in again in T3 Code.", 300)
+        raise UsageError("Antigravity usage is unavailable. Try again later.")
+    try:
+        raw = json.loads(proc.stdout)
+    except ValueError:
+        if any(marker in combined for marker in ANTIGRAVITY_AUTH_MARKERS):
+            raise UsageError("The Antigravity login expired. Sign in again in T3 Code.", 300)
+        raise UsageError("Antigravity usage is unavailable. Try again later.")
+    return antigravity_parse(raw, account)
+
+
 def fetch(account, probe="fable"):
-    login = load_login(account)
-    if account["provider"] == "codex":
-        reading = codex_usage(account, login)
-    elif account.get("manual"):
-        reading = claude_probe(account, login, probe)
+    if account["provider"] == "antigravity":
+        reading = antigravity_usage(account)
     else:
-        reading = claude_usage(account, login)
+        login = load_login(account)
+        if account["provider"] == "codex":
+            reading = codex_usage(account, login)
+        elif account.get("manual"):
+            reading = claude_probe(account, login, probe)
+        else:
+            reading = claude_usage(account, login)
     if not reading["windows"]:
         raise UsageError("The provider did not report usage windows.")
     return reading
@@ -239,8 +334,10 @@ def provider_body(view):
 
 def hub_call(call):
     account = BY_ID.get(call.get("auth_index"))
-    usage_url = account and (CODEX_USAGE_URL if account["provider"] == "codex" else CLAUDE_USAGE_URL)
-    if not account or turned_off(account) or call.get("method") != "GET" or call.get("url") != usage_url:
+    if not account or account["provider"] not in T3_PROVIDERS:
+        return {"status_code": 404, "body": ""}
+    usage_url = CODEX_USAGE_URL if account["provider"] == "codex" else CLAUDE_USAGE_URL
+    if turned_off(account) or call.get("method") != "GET" or call.get("url") != usage_url:
         return {"status_code": 404, "body": ""}
     view = store.get(account["id"], probe_when_stale=True)
     if not view["reading"]:
@@ -311,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/usage" and not force:
             return self.send(200, {"accounts": list(pool.map(store.get, BY_ID)), "generatedAt": int(time.time() * 1000)})
         if path == T3_HUB + "auth-files" and not force:
-            return self.send(200, {"files": [{"id": a["name"], "auth_index": a["id"], "provider": a["provider"]} for a in ACCOUNTS if not turned_off(a)]})
+            return self.send(200, {"files": [{"id": a["name"], "auth_index": a["id"], "provider": a["provider"]} for a in ACCOUNTS if a["provider"] in T3_PROVIDERS and not turned_off(a)]})
         if path == T3_HUB + "api-call" and force:
             try:
                 call = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 65536)))
