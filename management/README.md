@@ -9,7 +9,7 @@ gateway has its own filter, and All providers retains the combined board.
 Switching filters keeps the full unsaved draft. Dragging, keyboard moves,
 priority calculation, shared policy, and the Save review still use that draft.
 
-The section reads the five systemd timers and their result files every 15 seconds.
+The section reads one systemd timer and result file per account every 15 seconds.
 Its switches persist through systemd `enable --now` or `disable --now` on a named timer.
 A disabled timer leaves an existing ping running.
 
@@ -67,5 +67,5 @@ on/off requests, persistent settings, and a running ping that survives pausing.
 It cleans only those two test units. It never toggles a production keepalive.
 
 Production verification checks the served custom panel checksum, authentication,
-all five real account records, private management access, and the public API.
+every account record, private management access, and the public API.
 An intentionally paused schedule passes verification.

@@ -7,7 +7,7 @@ import unittest
 
 import bcrypt
 
-from management.server import API_PATH, Controller, ManagementServer
+from management.server import API_PATH, Controller, ManagementServer, load_accounts
 
 
 class FakeController:
@@ -98,9 +98,9 @@ class ServerTests(unittest.TestCase):
 
 
 class SnapshotTests(unittest.TestCase):
-    def test_current_host_has_five_real_accounts_and_calendar_schedules(self):
+    def test_current_host_has_every_listed_account_and_calendar_schedules(self):
         snapshot = Controller().snapshot()
-        self.assertEqual(len(snapshot["accounts"]), 5)
+        self.assertEqual([row["id"] for row in snapshot["accounts"]], [account.id for account in load_accounts()])
         for row in snapshot["accounts"]:
             self.assertTrue(row["available"], row["id"])
             self.assertEqual(row["interval_seconds"], 1800 if row["id"].startswith("codex-") else 3600)
