@@ -9,10 +9,16 @@ from unittest.mock import patch
 
 directory = tempfile.TemporaryDirectory(prefix="cliproxyapi-usage-test-")
 root = Path(directory.name)
-(root / "accounts.json").write_text(json.dumps([{"id": "codex-alt", "provider": "codex", "label": "Codex (Alt)", "file": "codex.json"}]))
+(root / "accounts.json").write_text(json.dumps([{"id": "codex-alt", "provider": "codex", "label": "Codex (Alt)", "file": "codex.json"},
+                                                  {"id": "antigravity-main", "provider": "antigravity", "label": "Antigravity (Main)"}]))
 os.environ.update(USAGE_ALLOWED_LOGIN="owner@example.com", USAGE_ACCOUNTS=str(root / "accounts.json"))
 
 import server  # noqa: E402
+
+
+class AccountTests(unittest.TestCase):
+    def test_accounts_without_a_usage_reader_are_left_out(self):
+        self.assertEqual(list(server.BY_ID), ["codex-alt"])
 
 
 class ClaudeTests(unittest.TestCase):

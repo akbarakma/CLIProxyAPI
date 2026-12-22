@@ -20,7 +20,8 @@ FORCE_FLOOR = 10
 CODEX_UA = "codex_cli_rs/0.166.0"
 
 with open(os.environ.get("USAGE_ACCOUNTS", "/config/accounts.json")) as accounts_file:
-    ACCOUNTS = [{**account, "name": account["label"]} for account in json.load(accounts_file)]
+    ACCOUNTS = [{**account, "name": account["label"]} for account in json.load(accounts_file)
+                if account["provider"] in ("claude", "codex")]
 BY_ID = {account["id"]: account for account in ACCOUNTS}
 CLAUDE_WINDOWS = [
     ("five_hour", "Session", 18000000), ("seven_day", "Weekly", 604800000),
