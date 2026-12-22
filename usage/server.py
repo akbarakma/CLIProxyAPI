@@ -5,12 +5,15 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 AUTH_DIR = os.environ.get("USAGE_AUTH_DIR", "/auths")
 ALLOWED_LOGIN = os.environ["USAGE_ALLOWED_LOGIN"]
+T3_HUB = "/v1/t3/v0/management/"
+CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 PORT = int(os.environ.get("USAGE_PORT", "8318"))
 FRESH_FOR = 60
 FORCE_FLOOR = 10
@@ -58,6 +61,14 @@ def load_login(account):
     if expired and ms(expired) <= time.time() * 1000:
         raise UsageError("The proxy has not renewed this login. Check the cli-proxy-api container.", 300)
     return login
+
+
+def turned_off(account):
+    try:
+        with open(os.path.join(AUTH_DIR, account["file"])) as f:
+            return json.load(f).get("disabled") is True
+    except (OSError, ValueError):
+        return False
 
 
 def request(url, headers, body=None):
@@ -120,7 +131,7 @@ def claude_reset_grants(raw):
 
 
 def claude_usage(account, login):
-    _, raw = request("https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1", {
+    _, raw = request(CLAUDE_USAGE_URL + "?cedar_ember=1&skip_spend=1", {
         "Authorization": "Bearer " + login["access_token"], "anthropic-beta": "oauth-2025-04-20",
         "User-Agent": "claude-cli/2.1.322 (external, cli)", "x-app": "cli", "Accept": "application/json"})
     windows = [{"id": key, "label": label, "usedPercent": clamp(raw[key]["utilization"]), "durationMs": duration, "resetAt": ms(raw[key].get("resets_at"))}
@@ -174,7 +185,7 @@ def claude_probe(account, login, probe="fable"):
 def codex_usage(account, login):
     headers = {"Authorization": "Bearer " + login["access_token"], "ChatGPT-Account-Id": login["account_id"],
                "User-Agent": CODEX_UA, "originator": "codex_cli_rs", "Accept": "application/json"}
-    _, raw = request("https://chatgpt.com/backend-api/wham/usage", headers)
+    _, raw = request(CODEX_USAGE_URL, headers)
     limits = raw.get("rate_limit") or {}
     windows = []
     for index, key in enumerate(("primary_window", "secondary_window")):
@@ -208,6 +219,34 @@ def fetch(account, probe="fable"):
     return reading
 
 
+def provider_body(view):
+    now = time.time() * 1000
+    windows = [w for w in view["reading"]["windows"] if w.get("expiresAt", now + 1) > now]
+    if view["provider"] == "codex":
+        slots = [{"used_percent": w["usedPercent"], "reset_at": w["resetAt"] and w["resetAt"] // 1000, "limit_window_seconds": w["durationMs"] // 1000} for w in windows]
+        return {"plan_type": view["reading"].get("plan") or "unknown", "rate_limit": dict(zip(("primary_window", "secondary_window"), slots))}
+    body = {"limits": []}
+    for window in windows:
+        reset = window["resetAt"] and datetime.fromtimestamp(window["resetAt"] / 1000, timezone.utc).isoformat()
+        if window["id"] in ("five_hour", "seven_day"):
+            body[window["id"]] = {"utilization": window["usedPercent"], "resets_at": reset}
+        else:
+            body["limits"].append({"kind": "weekly_scoped", "percent": window["usedPercent"], "resets_at": reset,
+                                   "scope": {"model": {"display_name": window["label"].removeprefix("Weekly ")}}})
+    return body
+
+
+def hub_call(call):
+    account = BY_ID.get(call.get("auth_index"))
+    usage_url = account and (CODEX_USAGE_URL if account["provider"] == "codex" else CLAUDE_USAGE_URL)
+    if not account or turned_off(account) or call.get("method") != "GET" or call.get("url") != usage_url:
+        return {"status_code": 404, "body": ""}
+    view = store.get(account["id"], probe_when_stale=True)
+    if not view["reading"]:
+        return {"status_code": 503, "body": ""}
+    return {"status_code": 200, "body": json.dumps(provider_body(view))}
+
+
 class Store:
     def __init__(self):
         self.states = {a["id"]: {"reading": None, "fetchedAt": None, "checkedAt": None, "refreshAfter": 0, "error": None} for a in ACCOUNTS}
@@ -218,15 +257,20 @@ class Store:
         account = BY_ID[account_id]
         return {"id": account_id, "provider": account["provider"], "name": account["name"], "manualRefresh": bool(account.get("manual")), **self.states[account_id]}
 
-    def get(self, account_id, force=False, probe="fable"):
+    def get(self, account_id, force=False, probe="fable", probe_when_stale=False):
         account = BY_ID[account_id]
         with self.locks[account_id]:
             state = self.states[account_id]
             now = time.time()
+            fresh = now * 1000 < state["refreshAfter"]
+            same_probe = self.probes.get(account_id, "fable") == probe
             if force:
-                if state["checkedAt"] and now - state["checkedAt"] / 1000 < FORCE_FLOOR and self.probes.get(account_id, "fable") == probe:
+                if state["checkedAt"] and now - state["checkedAt"] / 1000 < FORCE_FLOOR and same_probe:
                     return self.view(account_id)
-            elif account.get("manual") or now * 1000 < state["refreshAfter"]:
+            elif account.get("manual"):
+                if not probe_when_stale or fresh and same_probe:
+                    return self.view(account_id)
+            elif fresh:
                 return self.view(account_id)
             self.probes[account_id] = probe
             try:
@@ -265,6 +309,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, {"error": "unknown probe"})
         if path == "/v1/usage" and not force:
             return self.send(200, {"accounts": list(pool.map(store.get, BY_ID)), "generatedAt": int(time.time() * 1000)})
+        if path == T3_HUB + "auth-files" and not force:
+            return self.send(200, {"files": [{"id": a["name"], "auth_index": a["id"], "provider": a["provider"]} for a in ACCOUNTS if not turned_off(a)]})
+        if path == T3_HUB + "api-call" and force:
+            try:
+                call = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 65536)))
+            except ValueError:
+                call = None
+            if not isinstance(call, dict):
+                return self.send(400, {"error": "invalid call"})
+            return self.send(200, hub_call(call))
         if path.startswith("/v1/usage/") and path[len("/v1/usage/"):] in BY_ID:
             return self.send(200, store.get(path[len("/v1/usage/"):], force, probe))
         self.send(404, {"error": "not found"})

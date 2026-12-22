@@ -18,6 +18,16 @@ Haiku responses omit the Fable header, so that reading has Session and Weekly on
 Orebyte uses it because it refreshes on every open; Vault keeps the Fable probe.
 A refresh inside the ten-second floor reuses the cache only when it asks for the same probe.
 
+## T3 Code
+
+`/v1/t3` answers as a CLIProxyAPI hub, because T3 Code draws bars only for hub accounts.
+Add it in T3 as a hub with any management key; the caller's Tailscale identity is what grants access.
+It lists every account whose login is not disabled and serves only their usage reads, never a token or a reset.
+Reads share the 60-second cache, and send the Fable probe for a setup account when its last Fable reading is older than that.
+Turn off T3's provider health interval, or T3 calls this address every five minutes while it is in use.
+
+## Response fields
+
 An account can set `fable_included_until` to an ISO timestamp in the account configuration.
 Its Fable window carries that timestamp as optional `expiresAt`, in epoch milliseconds.
 The collector omits the window after expiry.

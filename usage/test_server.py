@@ -99,6 +99,59 @@ class ClaudeTests(unittest.TestCase):
         finally:
             del server.BY_ID["andrew"]
 
+    def test_t3_probes_a_setup_account_only_when_its_fable_reading_is_stale(self):
+        store = server.Store()
+        server.BY_ID["claude-fallback"] = {"id": "claude-fallback", "provider": "claude", "name": "Claude (Fallback)", "manual": True}
+        store.states["claude-fallback"] = {"reading": None, "fetchedAt": None, "checkedAt": None, "refreshAfter": 0, "error": None}
+        store.locks["claude-fallback"] = server.threading.Lock()
+        reading = {"kind": "quota", "windows": [{"id": "five_hour"}]}
+        try:
+            with patch.object(server, "fetch", return_value=reading) as fetch, patch.object(server.time, "time", return_value=self.now) as clock:
+                store.get("claude-fallback", probe_when_stale=True)
+                store.get("claude-fallback", probe_when_stale=True)
+                self.assertEqual(fetch.call_count, 1)
+                store.get("claude-fallback", True, "haiku")
+                store.get("claude-fallback", probe_when_stale=True)
+                self.assertEqual([c.args[1] for c in fetch.call_args_list], ["fable", "haiku", "fable"])
+                clock.return_value += 61
+                store.get("claude-fallback")
+                self.assertEqual(fetch.call_count, 3)
+                store.get("claude-fallback", probe_when_stale=True)
+                self.assertEqual(fetch.call_count, 4)
+        finally:
+            del server.BY_ID["claude-fallback"]
+
+    def test_the_t3_hub_answers_in_each_providers_own_format(self):
+        session = {"id": "five_hour", "label": "Session", "usedPercent": 6.0, "durationMs": 18000000, "resetAt": 1797941400000}
+        fable = {"id": "fable", "label": "Fable", "usedPercent": 48.0, "durationMs": 604800000, "resetAt": None}
+        claude = {"provider": "claude", "reading": {"windows": [session, fable, {**fable, "expiresAt": 1}]}}
+        self.assertEqual(server.provider_body(claude), {
+            "five_hour": {"utilization": 6.0, "resets_at": "2026-12-22T12:10:00+00:00"},
+            "limits": [{"kind": "weekly_scoped", "percent": 48.0, "resets_at": None, "scope": {"model": {"display_name": "Fable"}}}]})
+        codex = {"provider": "codex", "reading": {"plan": "free", "windows": [{**session, "durationMs": 2592000000}]}}
+        self.assertEqual(server.provider_body(codex), {"plan_type": "free", "rate_limit": {
+            "primary_window": {"used_percent": 6.0, "reset_at": 1797941400, "limit_window_seconds": 2592000}}})
+
+    def test_the_t3_hub_reads_usage_only_and_never_a_disabled_login(self):
+        call = {"auth_index": "codex-alt", "method": "GET", "url": server.CODEX_USAGE_URL}
+        view = {"provider": "codex", "reading": {"plan": "free", "windows": []}}
+        with patch.object(server.store, "get", return_value=view) as get, patch.object(server, "turned_off", return_value=False) as off:
+            self.assertEqual(server.hub_call(call)["status_code"], 200)
+            for refused in [{"method": "POST"}, {"url": "https://chatgpt.com/other"}, {"url": server.CLAUDE_USAGE_URL}, {"auth_index": "nobody"}]:
+                self.assertEqual(server.hub_call({**call, **refused})["status_code"], 404)
+            off.return_value = True
+            self.assertEqual(server.hub_call(call)["status_code"], 404)
+            self.assertEqual(get.call_count, 1)
+
+    def test_only_a_login_with_disabled_true_is_turned_off(self):
+        login = root / "codex.json"
+        with patch.object(server, "AUTH_DIR", str(root)):
+            for text, expected in [('{"disabled": true}', True), ('{"disabled": false}', False), ("{}", False), ("{", False)]:
+                login.write_text(text)
+                self.assertIs(server.turned_off(server.BY_ID["codex-alt"]), expected)
+            login.unlink()
+            self.assertFalse(server.turned_off(server.BY_ID["codex-alt"]))
+
     def test_fable_429_still_returns_usage_but_an_unrelated_429_remains_an_error(self):
         headers = Message()
         for name, value in {"anthropic-ratelimit-unified-5h-utilization": "0.1",
