@@ -13,7 +13,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from cpa import ACCOUNTS, CLAUDE, CODEX, setting  # noqa: E402
+from cpa import ACCOUNTS, setting  # noqa: E402
 
 PANEL_SHA256 = "2f6cf57a8ca4ace1fadde0280cbd41084f56999738d0e692a30b135420f7fc30"
 
@@ -128,7 +128,7 @@ def verify(base, config_path, key, external=False, live=False, save=False):
         assert all(account["available"] for account in status["accounts"])
         print("PASS: custom panel checksum, private keepalive authentication, and live timer data", flush=True)
         usage = json.loads(request("https://" + tailnet_host + ":8443", "/v1/usage"))
-        assert len(usage["accounts"]) == len(CLAUDE) + len(CODEX)
+        assert len(usage["accounts"]) == len(ACCOUNTS)
         print("PASS: public API, public management blocks, private panel, T3 hub, and usage service", flush=True)
 
 
