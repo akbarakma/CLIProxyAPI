@@ -32,7 +32,8 @@ save_state(){ local st="$1" at="$2" dt="${3:-}" rs="${4:-null}"; local tmp="${ST
     > "$tmp" 2>/dev/null && mv -f "$tmp" "$STATE_PATH" 2>/dev/null || true; }
 echo "===== claude-keepalive $(date -u +%FT%TZ) ($(date '+%F %T %Z')) ====="
 [ -x "$CLAUDE_BIN" ] || { log "FATAL: claude CLI not executable at $CLAUDE_BIN"; save_state error 0 "claude CLI missing"; exit 1; }
-run_ping(){ cd "$RUN_DIR" || return 1; CLAUDE_CODE_OAUTH_TOKEN="$(python3 "$TOKEN_HELPER" claude "$CLAUDE_KEEPALIVE_TOKEN_SOURCE" 2>&1)" || { echo "$CLAUDE_CODE_OAUTH_TOKEN"; return 1; }; export CLAUDE_CODE_OAUTH_TOKEN; perl -e 'alarm shift; exec @ARGV' "$TIMEOUT_SECONDS" "$CLAUDE_BIN" -p --model "$MODEL" --effort "$EFFORT" --tools "" --setting-sources project --strict-mcp-config --disable-slash-commands --no-session-persistence --system-prompt "$PROMPT" --output-format stream-json --verbose ping </dev/null 2>&1; }
+# A bare ping doesn't start a five-hour window; random order keeps the padding off the cheap cached rate.
+run_ping(){ cd "$RUN_DIR" || return 1; CLAUDE_CODE_OAUTH_TOKEN="$(python3 "$TOKEN_HELPER" claude "$CLAUDE_KEEPALIVE_TOKEN_SOURCE" 2>&1)" || { echo "$CLAUDE_CODE_OAUTH_TOKEN"; return 1; }; export CLAUDE_CODE_OAUTH_TOKEN; perl -e 'alarm shift; exec @ARGV' "$TIMEOUT_SECONDS" "$CLAUDE_BIN" -p --model "$MODEL" --effort "$EFFORT" --tools "" --setting-sources project --strict-mcp-config --disable-slash-commands --no-session-persistence --system-prompt "$PROMPT" --output-format stream-json --verbose "ping $(shuf -i 1-1400)" </dev/null 2>&1; }
 # The reset time comes from the ping itself: a setup token cannot call the usage API.
 ping_field(){ python3 -c '
 import json, sys
